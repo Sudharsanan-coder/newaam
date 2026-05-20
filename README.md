@@ -384,3 +384,54 @@ The UI converts paise → rupees only at render time using `formatCurrency()`.
 ## License
 
 Internal use only — BMS Project 2026.
+
+
+
+Steps from claude ..
+
+New Features Added
+Customer Self-Registration (/register)
+
+3-step public form — personal details, address/account type, document upload
+Uploads documents to Firebase Storage
+Creates a registrations collection entry with status pending
+Fixed initial deposit of ₹1,000 on approval
+
+Admin Registration Review (/registrations)
+
+Full applicant details with document preview links
+Approve / Hold / Reject buttons
+On approval — automatically creates customer + account in Firestore
+Email sent automatically via Nodemailer on every action
+
+Loan System
+
+Apply Loan (/loans/apply) — personal, home, vehicle, education, business loans
+Live EMI calculator shows monthly payment, interest rate, total payable
+Loan Management (/loans) — admin reviews applications, approves/rejects
+On approval — loan amount is credited directly to customer's account
+Email notification sent to customer on loan decision
+
+Portfolio (/portfolio)
+
+Pie chart showing balance distribution across accounts
+All accounts, active loans, and recent transactions in one view
+Total balance, credits, and active loan count stats
+
+Bank Management (/banks) — Admin only
+
+Add, edit, delete other banks with IFSC codes and addresses
+Set per-account transfer limits for each customer account
+
+Node.js Email Server (/server)
+
+Express + Nodemailer backend
+Endpoints: POST /api/email/account-status and POST /api/email/loan-status
+Beautiful HTML email templates for approved/hold/rejected/loan actions
+
+
+To Start the Email Server
+bashcd server
+cp .env.example .env        # fill in Gmail + App Password
+npm install
+npm run dev                 # runs on http://localhost:3001
