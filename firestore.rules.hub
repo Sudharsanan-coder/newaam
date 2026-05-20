@@ -1,0 +1,93 @@
+rules_version = '2';
+
+// ============================================================
+// SHARED HUB FIRESTORE RULES — Deploy to bms-hub ONLY
+// All banks use this shared project for interbank routing.
+// No PII, no balances, no audit data stored here.
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ─────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Returns the bankId of the authenticated hub service user.
+    // hub_users/{uid} is written manually after creating the auth user.
+    function myBankId() {
+      return get(/databases/$(database)/documents/hub_users/$(request.auth.uid)).data.bankId;
+    }
+
+    // Fields explicitly prohibited from being stored in the hub.
+    function noPII(data) {
+      return !data.keys().hasAny([
+        'balance', 'customerName', 'fullName', 'email', 'phone',
+        'pan', 'aadhaar', 'aadhaarNumber', 'password', 'token'
+      ]);
+    }
+
+    // ── interbank_transfers ───────────────────────────────────
+    // Source bank (fromBankId) creates. Destination bank (toBankId) updates status.
+    // Nobody deletes.
+
+    match /interbank_transfers/{transferId} {
+      // Any authenticated hub user can read transfers (needed to listen for incoming)
+      allow read: if isAuthenticated();
+
+      // Create: only the bank matching fromBankId can create a transfer
+      allow create: if isAuthenticated()
+        && request.resource.data.fromBankId == myBankId()
+        && request.resource.data.keys().hasAll([
+          'transferId', 'fromBankId', 'toBankId', 'fromAccountId', 'toAccountId',
+          'amount', 'currency', 'mode', 'status', 'createdAt'
+        ])
+        && noPII(request.resource.data)
+        && request.resource.data.status == 'pending';
+
+      // Update: only the destination bank can change status
+      allow update: if isAuthenticated()
+        && resource.data.toBankId == myBankId()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'completedAt', 'failureReason'])
+        && request.resource.data.status in ['completed', 'failed'];
+
+      // No deletes — permanent record
+      allow delete: if false;
+    }
+
+    // ── public_accounts ───────────────────────────────────────
+    // Banks register their accounts here (masked numbers only) for routing lookup.
+
+    match /public_accounts/{accountId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && request.resource.data.bankId == myBankId()
+        && !request.resource.data.keys().hasAny(['balance', 'customerName', 'pan', 'aadhaar']);
+      allow update: if isAuthenticated()
+        && resource.data.bankId == myBankId()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive']);
+      allow delete: if false;
+    }
+
+    // ── banks ──────────────────────────────────────────────────
+    // Bank registry — any bank can register itself.
+
+    match /banks/{bankId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.bankId == myBankId();
+      allow update: if isAuthenticated() && resource.data.bankId == myBankId();
+      allow delete: if false;
+    }
+
+    // ── hub_users ──────────────────────────────────────────────
+    // Maps hub auth UIDs to bank IDs. Written manually — no client create.
+
+    match /hub_users/{uid} {
+      allow read: if isAuthenticated() && request.auth.uid == uid;
+      allow write: if false; // Written manually via Firebase Console
+    }
+  }
+}

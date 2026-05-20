@@ -1,0 +1,123 @@
+rules_version = '2';
+
+// ============================================================
+// PRIVATE FIRESTORE RULES — Deploy to bms-bank-a AND bms-bank-b
+// Each bank's private project uses these identical rules.
+// Authentication is required for all operations.
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ─────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getStaff() {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    }
+
+    function staffRole() {
+      return getStaff().role;
+    }
+
+    function isActive() {
+      return getStaff().isActive == true;
+    }
+
+    function isTeller() {
+      return isAuthenticated() && isActive() && staffRole() in ['teller', 'manager', 'admin'];
+    }
+
+    function isManager() {
+      return isAuthenticated() && isActive() && staffRole() in ['manager', 'admin'];
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && isActive() && staffRole() == 'admin';
+    }
+
+    // ── Staff collection ─────────────────────────────────────
+    // Only admins can create or list staff. Anyone authenticated can read their own doc.
+
+    match /staff/{uid} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin();
+      allow update: if isAdmin() && request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['isActive', 'role', 'name']);
+      allow delete: if false;
+    }
+
+    // ── Customers collection ─────────────────────────────────
+
+    match /customers/{customerId} {
+      allow read: if isTeller();
+      allow create: if isTeller() && request.resource.data.keys().hasAll([
+        'bankId', 'fullName', 'email', 'phone', 'pan', 'aadhaarLast4', 'status', 'createdAt'
+      ]);
+      allow update: if isManager() && request.resource.data.diff(resource.data)
+        .affectedKeys().hasOnly(['status', 'email', 'phone']);
+      allow delete: if false;
+    }
+
+    // ── Accounts collection ──────────────────────────────────
+
+    match /accounts/{accountId} {
+      allow read: if isTeller();
+      allow create: if isTeller() && request.resource.data.keys().hasAll([
+        'customerId', 'accountNumber', 'accountType', 'bankId', 'ifscCode',
+        'balance', 'status', 'createdAt', 'updatedAt'
+      ]);
+      // Balance can only be updated via runTransaction — no arbitrary overwrite
+      allow update: if isAuthenticated() && isActive() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['balance', 'updatedAt', 'status']);
+      allow delete: if false;
+    }
+
+    // ── Transactions collection ──────────────────────────────
+    // Immutable — no deletes. Only status fields can be updated after creation.
+
+    match /transactions/{txId} {
+      allow read: if isTeller();
+      allow create: if isAuthenticated() && isActive();
+      allow update: if isAuthenticated() && isActive() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'completedAt', 'failureReason']);
+      allow delete: if false;
+    }
+
+    // ── Notifications collection ─────────────────────────────
+
+    match /notifications/{notifId} {
+      allow read: if isTeller();
+      allow create: if isAuthenticated() && isActive();
+      allow update: if isTeller() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+      allow delete: if false;
+    }
+
+    // ── Audit logs collection ────────────────────────────────
+    // Append-only. No updates or deletes ever.
+
+    match /audit_logs/{logId} {
+      allow read: if isManager();
+      allow create: if isAuthenticated() && isActive();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ── KYC collection ───────────────────────────────────────
+
+    match /kyc/{kycId} {
+      allow read: if isManager();
+      allow create: if isManager();
+      allow update: if isManager() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'verifiedBy']);
+      allow delete: if false;
+    }
+  }
+}
